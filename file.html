@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#080616">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Lasso Nova</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{position:fixed;inset:0;overflow:hidden;background:#080616;color:#fff;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  user-select:none;-webkit-user-select:none;overscroll-behavior:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#hud{position:absolute;top:calc(10px + env(safe-area-inset-top));
+  left:calc(14px + env(safe-area-inset-left));right:calc(14px + env(safe-area-inset-right));
+  display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}
+#score{font-size:30px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#info{font-size:13px;opacity:.7;margin-top:5px}
+#lives{color:#ff5c8a;font-size:20px;letter-spacing:3px;margin-top:5px;min-height:24px}
+#tools{display:flex;gap:8px}
+#tools button{pointer-events:auto;width:44px;height:44px;border-radius:12px;font-size:18px;
+  border:1px solid #ffffff30;background:#ffffff12;color:#fff;cursor:pointer}
+.panel{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;
+  justify-content:center;text-align:center;gap:16px;padding:24px;overflow:auto;background:#080616b8}
+.panel.on{display:flex}
+h1{font-size:clamp(44px,13vw,92px);line-height:.9;font-weight:900;letter-spacing:-.04em;color:#5ff5e1}
+h1 span{color:#ffc94d}
+h2{font-size:clamp(28px,7vw,44px);font-weight:850}
+p{max-width:430px;line-height:1.5;color:#d3cff0}
+.big{border:0;border-radius:16px;padding:16px 38px;font-size:19px;font-weight:800;
+  background:#5ff5e1;color:#080616;cursor:pointer}
+.big:active,.perk:active{transform:scale(.96)}
+#perks{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;max-width:720px}
+.perk{width:210px;padding:16px;border-radius:16px;border:2px solid #7c6cff;background:#19143a;
+  color:#fff;cursor:pointer;font:inherit}
+.perk b{display:block;font-size:18px;color:#ffc94d;margin-bottom:5px}
+.perk small{font-size:14px;color:#d3cff0}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+@media(max-width:520px){.perk{width:100%;max-width:330px;padding:13px}}
+@media(max-height:430px){.panel{gap:9px;padding:12px}h1{font-size:44px}.perk{width:190px}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div><div id="score">0</div><div id="info"></div><div id="lives"></div></div>
+  <div id="tools">
+    <button id="mute" aria-label="Toggle sound">♪</button>
+    <button id="pauseBtn" aria-label="Pause">Ⅱ</button>
+  </div>
+</div>
+
+<div class="panel on" id="menu">
+  <h1>LASSO<br><span>NOVA</span></h1>
+  <p>Your light trail is your only weapon. Draw loops around enemies to implode them. Never loop a red mine.</p>
+  <button class="big" id="play">Play</button>
+  <p id="best"></p>
+  <p><small>Touch: drag anywhere · Mouse: move · Keys: WASD / arrows</small></p>
+</div>
+
+<div class="panel" id="perkPanel"><h2>Choose an upgrade</h2><div id="perks"></div></div>
+<div class="panel" id="pausePanel"><h2>Paused</h2><button class="big" id="resume">Resume</button></div>
+<div class="panel" id="over">
+  <h2 id="overTitle">Lights out</h2><p id="result"></p>
+  <button class="big" id="again">Play again</button>
+</div>
+
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const cv = $('c'), g = cv.getContext('2d');
+const TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let W = 1, H = 1, U = 1, stars = [];
+let state = 'menu', time = 0, last = 0;
+let best = 0;
+try { best = +localStorage.getItem('lassoNovaBest') || 0; } catch (e) {}
+
+let ship, target, trail, foes, items, parts, texts, flashes, queue;
+let score, lives, wave, combo, comboT, spawnT, freeze, slowmo, shake, banner, bannerT, waveWait, bestCatch;
+let perk, itemT;
+
+const COLORS = {
+  drifter:'#b18cff', hunter:'#ff6fb5', cutter:'#ff9d42', splitter:'#69a7ff',
+  mini:'#9cc6ff', mine:'#ff3b4e', bullet:'#ffe27a', boss:'#ff5cf0'
+};
+
+/* ---------- Layout ---------- */
+function resize() {
+  const oldW = W, oldH = H;
+  W = innerWidth; H = innerHeight;
+  const d = Math.min(devicePixelRatio || 1, 2);
+  cv.width = Math.round(W * d); cv.height = Math.round(H * d);
+  g.setTransform(d, 0, 0, d, 0, 0);
+  U = clamp(Math.sqrt(W * H) / 800, .7, 1.25);
+  stars = Array.from({length: 80}, () => ({x:rand(0,W), y:rand(0,H), r:rand(.5,1.8), p:rand(0,TAU)}));
+  if (ship && oldW > 1) {
+    for (const o of [ship, target, ...foes, ...items]) { o.x *= W / oldW; o.y *= H / oldH; }
+    trail = [];
+  }
+}
+addEventListener('resize', resize);
+
+/* ---------- Audio ---------- */
+let ac = null, muted = false, beatT = 0, beat = 0;
+function audioOn() {
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state !== 'running') ac.resume();
+  } catch (e) {}
+}
+function tone(f, dur, vol = .1, type = 'sine', to = f, delay = 0) {
+  if (!ac || muted || ac.state !== 'running') return;
+  const t = ac.currentTime + delay, o = ac.createOscillator(), a = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t);
+  o.frequency.exponentialRampToValueAtTime(Math.max(20, to), t + dur);
+  a.gain.setValueAtTime(vol, t);
+  a.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(a); a.connect(ac.destination);
+  o.start(t); o.stop(t + dur + .02);
+}
+function music(dt) {
+  beatT -= dt;
+  if (beatT > 0) return;
+  beatT = Math.max(.16, .25 - wave * .005);
+  const roots = [55, 65.41, 49, 73.42], root = roots[Math.floor(beat / 16) % 4];
+  if (beat % 4 === 0) tone(120, .13, .15, 'sine', 40);
+  if (beat % 2 === 0) tone(root, .18, .055, 'triangle');
+  if (combo > 1) tone(root * [4, 5, 6, 8][beat % 4], .09, .018, 'square');
+  beat++;
+}
+const buzz = ms => { if (navigator.vibrate && !muted) navigator.vibrate(ms); };
+
+/* ---------- Game setup ---------- */
+function reset() {
+  ship = {x:W/2, y:H/2, r:9*U, inv:1.5};
+  target = {x:W/2, y:H/2};
+  trail = []; foes = []; items = []; parts = []; texts = []; flashes = []; queue = [];
+  score = 0; lives = 3; wave = 0; combo = 0; comboT = 0; freeze = 0; slowmo = 0; shake = 0;
+  bannerT = 0; bestCatch = 0; itemT = 9; spawnT = 0; waveWait = 0;
+  perk = {tail:1.15, speed:1, nova:0, frost:0, greed:1, comboTime:3};
+}
+function show(id) {
+  for (const p of document.querySelectorAll('.panel')) p.classList.toggle('on', p.id === id);
+  $('pauseBtn').style.visibility = state === 'play' ? 'visible' : 'hidden';
+}
+function start() {
+  audioOn(); reset(); state = 'play'; show(''); nextWave();
+}
+function nextWave() {
+  wave++; queue = []; waveWait = 0; spawnT = .7;
+  bannerT = 2.2;
+  if (wave % 5 === 0) {
+    banner = 'BOSS — loop its core!';
+    queue.push('boss');
+    for (let i = 0; i < wave / 2; i++) queue.push(Math.random() < .5 ? 'drifter' : 'hunter');
+    tone(90, .8, .12, 'sawtooth', 45);
+  } else {
+    banner = wave === 1 ? 'Draw a loop around them' :
+             wave === 2 ? 'Pink ones hunt you' :
+             wave === 3 ? 'Never loop red mines' :
+             wave === 4 ? 'Orange blades cut your trail' : 'Wave ' + wave;
+    const pool = ['drifter','drifter'];
+    if (wave >= 2) pool.push('hunter','hunter');
+    if (wave >= 4) pool.push('cutter');
+    if (wave >= 6) pool.push('splitter','splitter');
+    const n = Math.min(26, Math.floor(4 + wave * 1.6));
+    for (let i = 0; i < n; i++) queue.push(pool[Math.floor(Math.random() * pool.length)]);
+    if (wave >= 3) for (let i = 0; i < Math.min(4, Math.floor(wave / 3)); i++)
+      queue.splice(Math.floor(rand(0, queue.length)), 0, 'mine');
+  }
+}
+function makeFoe(type, x, y) {
+  const r = {drifter:14, hunter:13, cutter:15, splitter:20, mini:10, mine:16, bullet:6, boss:44}[type] * U;
+  if (x === undefined) {
+    const side = Math.floor(rand(0, 4));
+    x = side === 0 ? -r : side === 1 ? W + r : rand(r, W - r);
+    y = side === 2 ? -r : side === 3 ? H + r : rand(r, H - r);
+  }
+  const speed = {drifter:75, hunter:82, cutter:120, splitter:60, mini:115, mine:38, bullet:145, boss:50}[type]
+    * U * (1 + Math.min(wave, 20) * .025);
+  const a = Math.atan2(H/2 - y, W/2 - x) + rand(-.7, .7);
+  const f = {type, x, y, r, speed, vx:Math.cos(a)*speed, vy:Math.sin(a)*speed, rot:rand(0,TAU),
+    age:0, hit:0, life:type === 'mine' ? 16 : type === 'bullet' ? 5 : Infinity};
+  if (type === 'boss') { f.hp = f.max = 3 + Math.floor(wave / 5); f.fire = 2.5; }
+  foes.push(f);
+  return f;
+}
+
+/* ---------- Effects ---------- */
+function burst(x, y, color, n, power = 190) {
+  if (calm) n = Math.ceil(n / 3);
+  for (let i = 0; i < n && parts.length < 450; i++) {
+    const a = rand(0, TAU), s = rand(.2, 1) * power * U, l = rand(.3, .8);
+    parts.push({x, y, vx:Math.cos(a)*s, vy:Math.sin(a)*s, l, m:l, color, r:rand(1.2, 3.2)*U});
+  }
+}
+function say(x, y, text, color = '#fff', size = 20) {
+  texts.push({x:clamp(x, 60, W-60), y:clamp(y, 80, H-30), text, color, size, l:1.1});
+}
+
+/* ---------- Loop capture ---------- */
+function crosses(a, b, c, d) {
+  const o = (p, q, r) => (q.x-p.x)*(r.y-p.y) - (q.y-p.y)*(r.x-p.x);
+  return o(a,b,c) * o(a,b,d) < 0 && o(c,d,a) * o(c,d,b) < 0;
+}
+function area(poly) {
+  let s = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++)
+    s += poly[j].x * poly[i].y - poly[i].x * poly[j].y;
+  return Math.abs(s / 2);
+}
+function inside(p, poly) {
+  let yes = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x) yes = !yes;
+  }
+  return yes;
+}
+function findLoop() {
+  const n = trail.length;
+  if (n < 7) return;
+  const a = trail[n-2], b = trail[n-1];
+  for (let i = 0; i < n - 5; i++) {
+    if (trail[i+1].gap) continue;
+    const near = i < n - 10 && dist(trail[i], b) < 13 * U;
+    if (!near && !crosses(a, b, trail[i], trail[i+1])) continue;
+    const poly = trail.slice(i + 1);
+    if (poly.some(p => p.gap && p !== poly[0]) || area(poly) < 1500 * U * U) continue;
+    closeLoop(poly);
+    trail = [{x:ship.x, y:ship.y, t:time}];
+    return;
+  }
+}
+function killFoe(f) {
+  f.dead = true;
+  burst(f.x, f.y, COLORS[f.type], f.type === 'boss' ? 90 : 16, f.type === 'boss' ? 420 : 210);
+  if (f.type === 'splitter') {
+    for (const s of [-1, 1]) {
+      const m = makeFoe('mini', f.x + s * 12 * U, f.y);
+      const a = rand(0, TAU);
+      m.vx = Math.cos(a) * m.speed; m.vy = Math.sin(a) * m.speed;
+      m.age = -.4;
+    }
+  }
+}
+function closeLoop(poly) {
+  const caught = foes.filter(f => !f.dead && inside(f, poly));
+  const mines = caught.filter(f => f.type === 'mine');
+  flashes.push({poly, l:.35, color:mines.length ? '#ff3b4e' : '#5ff5e1'});
+  for (const it of items) if (inside(it, poly)) collect(it);
+
+  if (mines.length) {
+    for (const m of mines) { m.dead = true; burst(m.x, m.y, COLORS.mine, 35, 330); }
+    say(mines[0].x, mines[0].y, 'MINE!', '#ff6b78', 26);
+    hurt();
+    return;
+  }
+  if (!caught.length) { tone(300, .07, .03, 'triangle', 420); return; }
+
+  const killed = [];
+  let bossHit = false;
+  for (const f of caught) {
+    if (f.type === 'boss') {
+      bossHit = true;
+      f.hp--; f.hit = .4;
+      const a = Math.atan2(f.y - ship.y, f.x - ship.x);
+      f.vx = Math.cos(a) * f.speed * 2; f.vy = Math.sin(a) * f.speed * 2;
+      burst(f.x, f.y, COLORS.boss, 30, 300);
+      if (f.hp <= 0) {
+        killFoe(f); killed.push(f); score += 1000;
+        say(f.x, f.y, 'BOSS DOWN +1000', '#ffc94d', 28);
+        items.push({type:'heart', x:f.x, y:f.y, l:12});
+      } else say(f.x, f.y, f.hp + ' more', '#ff9cf6', 24);
+    } else { killFoe(f); killed.push(f); }
+  }
+  if (perk.nova) {
+    const rad = (45 + 30 * perk.nova) * U, origins = [...killed];
+    for (const o of origins) for (const f of foes)
+      if (!f.dead && f.age > 0 && f.type !== 'boss' && f.type !== 'mine' && dist(o, f) < rad) {
+        killFoe(f); killed.push(f);
+      }
+  }
+  if (perk.frost) freeze = Math.max(freeze, .7 * perk.frost);
+
+  const n = killed.length;
+  combo++; comboT = perk.comboTime;
+  if (n) {
+    const value = killed.reduce((s, f) => s + (f.type === 'bullet' ? 3 : 10), 0);
+    const pts = Math.round(value * n * Math.min(combo, 10) * perk.greed);
+    score += pts; bestCatch = Math.max(bestCatch, n);
+    const c = killed[0], word = n >= 8 ? 'SUPERNOVA ' : n >= 5 ? 'NOVA ' : n >= 3 ? 'TRIPLE+ ' : '';
+    say(c.x, c.y - 12, word + '+' + pts, n >= 3 ? '#ffc94d' : '#fff', 18 + Math.min(n, 8) * 2);
+  }
+  shake = Math.min(14, 3 + n * 2 + (bossHit ? 5 : 0));
+  if (n >= 3 || bossHit) slowmo = .28;
+  buzz(Math.min(60, 12 + n * 8));
+  const notes = [262, 294, 330, 392, 440, 523, 587, 659, 784, 880];
+  for (let i = 0; i < Math.min(n || 1, 5); i++)
+    tone(notes[Math.min(9, combo - 1 + i)], .2, .085, 'triangle', notes[Math.min(9, combo - 1 + i)] * 1.01, i * .05);
+  tone(180, .25, .12, 'sine', 45);
+}
+function hurt() {
+  if (ship.inv > 0 || state !== 'play') return;
+  lives--; ship.inv = 1.8; combo = 0; shake = 18; trail = [];
+  burst(ship.x, ship.y, '#5ff5e1', 40, 340);
+  tone(220, .5, .16, 'sawtooth', 40); buzz(120);
+  if (lives <= 0) gameOver();
+}
+function gameOver() {
+  state = 'over';
+  const record = score > best;
+  if (record) { best = score; try { localStorage.setItem('lassoNovaBest', best); } catch (e) {} }
+  $('overTitle').textContent = record ? 'New record!' : 'Lights out';
+  $('result').textContent = `${score.toLocaleString()} points · Wave ${wave} · Biggest catch ${bestCatch}. Best: ${best.toLocaleString()}`;
+  setTimeout(() => { if (state === 'over') { show('over'); $('again').focus(); } }, 700);
+}
+function collect(it) {
+  if (it.dead) return;
+  it.dead = true;
+  if (it.type === 'heart') { lives = Math.min(5, lives + 1); say(it.x, it.y, '+1 life', '#ff8cac'); }
+  else if (it.type === 'ice') { freeze = 4; say(it.x, it.y, 'FREEZE', '#9ee8ff'); }
+  else { score += 100; say(it.x, it.y, '+100', '#ffc94d'); }
+  burst(it.x, it.y, '#fff', 14);
+  tone(520, .25, .09, 'triangle', 1040);
+}
+
+/* ---------- Upgrades ---------- */
+const PERKS = [
+  ['Long tail', 'Your trail lasts 20% longer', () => perk.tail *= 1.2],
+  ['Afterburner', 'Move 15% faster', () => perk.speed *= 1.15],
+  ['Chain nova', 'Captures destroy nearby enemies', () => perk.nova++],
+  ['Frost loop', 'Captures briefly slow all enemies', () => perk.frost++],
+  ['Star greed', 'Earn 30% more points', () => perk.greed *= 1.3],
+  ['Steady hands', 'Combos last 1 second longer', () => perk.comboTime++],
+  ['Spare spark', 'Gain an extra life', () => lives = Math.min(5, lives + 1)]
+];
+function choosePerk() {
+  state = 'perk';
+  const box = $('perks'), bag = PERKS.filter(p => p[0] !== 'Spare spark' || lives < 5);
+  box.textContent = '';
+  for (let i = 0; i < 3; i++) {
+    const [name, desc, apply] = bag.splice(Math.floor(Math.random() * bag.length), 1)[0];
+    const b = document.createElement('button'), t = document.createElement('b'), s = document.createElement('small');
+    b.className = 'perk'; t.textContent = name; s.textContent = desc; b.append(t, s);
+    b.onclick = () => {
+      if (state !== 'perk') return;
+      audioOn(); apply(); tone(440, .3, .1, 'triangle', 880);
+      state = 'play'; target.x = ship.x; target.y = ship.y; trail = []; ship.inv = 1; show(''); nextWave();
+    };
+    box.append(b);
+  }
+  show('perkPanel');
+}
+
+/* ---------- Input ---------- */
+const keys = {};
+let pid = null, px = 0, py = 0;
+cv.addEventListener('pointerdown', e => {
+  audioOn();
+  if (state !== 'play' || pid !== null) return;
+  pid = e.pointerId; px = e.clientX; py = e.clientY;
+  try { cv.setPointerCapture(pid); } catch (err) {}
+  if (e.pointerType !== 'mouse') { target.x = ship.x; target.y = ship.y; }
+});
+cv.addEventListener('pointermove', e => {
+  if (state !== 'play') return;
+  if (e.pointerType === 'mouse') { target.x = e.clientX; target.y = e.clientY; return; }
+  if (e.pointerId !== pid) return;
+  target.x = clamp(target.x + (e.clientX - px) * 1.35, 0, W);
+  target.y = clamp(target.y + (e.clientY - py) * 1.35, 0, H);
+  px = e.clientX; py = e.clientY;
+});
+const lift = e => { if (e.pointerId === pid) pid = null; };
+cv.addEventListener('pointerup', lift);
+cv.addEventListener('pointercancel', lift);
+cv.addEventListener('lostpointercapture', lift);
+addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  if (e.code.startsWith('Arrow')) e.preventDefault();
+  keys[e.code] = true;
+  if (e.repeat) return;
+  if (e.code === 'KeyP' || e.code === 'Escape') state === 'pause' ? resume() : pause();
+  if (e.code === 'KeyM') toggleMute();
+});
+addEventListener('keyup', e => {
+  keys[e.code] = false;
+  if (/^(Arrow|Key[WASD])/.test(e.code) && ship) { target.x = ship.x; target.y = ship.y; }
+});
+function pause() { if (state === 'play') { state = 'pause'; pid = null; show('pausePanel'); $('resume').focus(); } }
+function resume() {
+  audioOn(); state = 'play'; target.x = ship.x; target.y = ship.y; show('');
+}
+function toggleMute() { muted = !muted; $('mute').style.opacity = muted ? .35 : 1; }
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; pause(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+$('play').onclick = $('again').onclick = start;
+$('resume').onclick = resume;
+$('pauseBtn').onclick = pause;
+$('mute').onclick = () => { toggleMute(); $('mute').blur(); };
+
+/* ---------- Update ---------- */
+function effects(dt) {
+  for (const p of parts) { p.l -= dt; p.x += p.vx*dt; p.y += p.vy*dt; p.vx *= 1-2*dt; p.vy *= 1-2*dt; }
+  for (const t of texts) { t.l -= dt; t.y -= 35 * dt; }
+  for (const f of flashes) f.l -= dt;
+  parts = parts.filter(p => p.l > 0); texts = texts.filter(t => t.l > 0); flashes = flashes.filter(f => f.l > 0);
+  shake = Math.max(0, shake - 35 * dt);
+}
+function update(real) {
+  slowmo = Math.max(0, slowmo - real);
+  const dt = real * (slowmo > 0 ? .35 : 1);
+  music(real); effects(dt);
+  ship.inv -= dt; freeze = Math.max(0, freeze - dt); bannerT -= dt;
+  if (combo && (comboT -= dt) <= 0) combo = 0;
+
+  // Ship: steer toward the target at a capped speed.
+  const kx = (keys.ArrowRight||keys.KeyD?1:0) - (keys.ArrowLeft||keys.KeyA?1:0);
+  const ky = (keys.ArrowDown||keys.KeyS?1:0) - (keys.ArrowUp||keys.KeyW?1:0);
+  if (kx || ky) {
+    const m = Math.hypot(kx, ky);
+    target.x = ship.x + kx / m * 45 * U; target.y = ship.y + ky / m * 45 * U;
+  }
+  const dx = target.x - ship.x, dy = target.y - ship.y, d = Math.hypot(dx, dy);
+  if (d > .1) {
+    const move = Math.min(d, Math.min(d * 14, 950 * U * perk.speed) * real);
+    ship.x = clamp(ship.x + dx / d * move, ship.r, W - ship.r);
+    ship.y = clamp(ship.y + dy / d * move, ship.r, H - ship.r);
+  }
+  while (trail.length && time - trail[0].t > perk.tail) trail.shift();
+  const tail = trail[trail.length - 1];
+  if (!tail || dist(tail, ship) > 4 * U) {
+    trail.push({x:ship.x, y:ship.y, t:time});
+    findLoop();
+  }
+
+  // Spawning and wave flow.
+  if (queue.length && (spawnT -= dt) <= 0) {
+    makeFoe(queue.shift()); spawnT = Math.max(.28, 1.05 - wave * .05);
+  }
+  if ((itemT -= dt) <= 0) {
+    itemT = rand(11, 17);
+    const r = Math.random();
+    items.push({type:r < .2 && lives < 5 ? 'heart' : r < .5 ? 'ice' : 'star',
+      x:rand(50, W-50), y:rand(Math.min(110, H*.3), H-50), l:8});
+  }
+
+  const slow = freeze > 0 ? .2 : 1;
+  for (const f of [...foes]) {
+    if (f.dead) continue;
+    f.age += dt; f.life -= dt; f.hit -= dt; f.rot += dt * (f.type === 'cutter' ? 7 : 1.2) * slow;
+    if (f.life <= 0) { f.dead = true; burst(f.x, f.y, COLORS[f.type], 5, 70); continue; }
+    if (f.type === 'hunter' || f.type === 'boss') {
+      const a = Math.atan2(ship.y - f.y, ship.x - f.x), k = Math.min(1, dt * (f.type === 'boss' ? .8 : 1.8));
+      f.vx += (Math.cos(a) * f.speed - f.vx) * k; f.vy += (Math.sin(a) * f.speed - f.vy) * k;
+    }
+    f.x += f.vx * dt * slow; f.y += f.vy * dt * slow;
+    if (f.type !== 'bullet') {
+      if (f.x < f.r) f.vx = Math.abs(f.vx); if (f.x > W-f.r) f.vx = -Math.abs(f.vx);
+      if (f.y < f.r) f.vy = Math.abs(f.vy); if (f.y > H-f.r) f.vy = -Math.abs(f.vy);
+    }
+    if (f.type === 'boss' && (f.fire -= dt * slow) <= 0) {
+      f.fire = Math.max(1.5, 3 - wave * .05);
+      const count = 8 + Math.min(6, Math.floor(wave / 5));
+      for (let i = 0; i < count; i++) {
+        const b = makeFoe('bullet', f.x, f.y), a = f.rot + i / count * TAU;
+        b.vx = Math.cos(a) * b.speed; b.vy = Math.sin(a) * b.speed;
+      }
+      tone(330, .18, .06, 'square', 110);
+    }
+    if (f.type === 'cutter' && freeze <= 0) {
+      for (let i = trail.length - 5; i >= 0; i--) if (dist(trail[i], f) < f.r) {
+        burst(trail[i].x, trail[i].y, COLORS.cutter, 6, 100);
+        trail.splice(0, i + 1); tone(900, .06, .035, 'square', 300); break;
+      }
+    }
+    if (ship.inv <= 0 && f.age > 0 && dist(f, ship) < f.r * .8 + ship.r * .7) {
+      if (f.type !== 'boss') { f.dead = true; burst(f.x, f.y, COLORS[f.type], 14); }
+      hurt();
+      if (state !== 'play') break;
+    }
+  }
+  for (const it of items) { it.l -= dt; if (dist(it, ship) < 25 * U) collect(it); }
+  foes = foes.filter(f => !f.dead); items = items.filter(i => !i.dead && i.l > 0);
+
+  if (state === 'play' && !queue.length && !foes.some(f => f.type !== 'mine' && f.type !== 'bullet')) {
+    waveWait += dt;
+    if (waveWait > .9) {
+      foes = []; score += wave * 25;
+      wave % 2 === 0 ? choosePerk() : nextWave();
+    }
+  } else waveWait = 0;
+}
+
+/* ---------- Draw ---------- */
+function shape(n, r, inner = 1, rot = 0) {
+  g.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = rot + i / n * TAU, q = i % 2 ? r * inner : r;
+    g.lineTo(Math.cos(a) * q, Math.sin(a) * q);
+  }
+  g.closePath();
+}
+function neon(color, width = 2.5) {
+  g.strokeStyle = color; g.lineJoin = 'round';
+  const alpha = g.globalAlpha;
+  g.globalAlpha = alpha * .2; g.lineWidth = width * 4 * U; g.stroke();
+  g.globalAlpha = alpha; g.lineWidth = width * U; g.stroke();
+}
+function drawFoe(f) {
+  g.save(); g.translate(f.x, f.y);
+  const color = f.hit > 0 ? '#ffffff' : freeze > 0 && f.type !== 'mine' ? '#9ee8ff' : COLORS[f.type];
+  if (f.type === 'mine' && f.life < 3) g.globalAlpha = .4 + .6 * Math.abs(Math.sin(time * 8));
+  if (f.type === 'hunter') shape(3, f.r * 1.2, 1, Math.atan2(f.vy, f.vx));
+  else if (f.type === 'cutter') shape(8, f.r * 1.15, .45, f.rot);
+  else if (f.type === 'mine') shape(16, f.r * 1.2, .65, f.rot);
+  else if (f.type === 'splitter') shape(6, f.r, 1, f.rot);
+  else if (f.type === 'boss') shape(12, f.r * (1 + .05 * Math.sin(time * 5)), .78, f.rot);
+  else if (f.type === 'drifter') shape(4, f.r, 1, f.rot);
+  else { g.beginPath(); g.arc(0, 0, f.r, 0, TAU); }
+  g.fillStyle = color + '30'; g.fill(); neon(color);
+  if (f.type === 'splitter') { g.beginPath(); g.moveTo(0, -f.r*.6); g.lineTo(0, f.r*.6); neon(color, 2); }
+  if (f.type === 'mine') { g.beginPath(); g.moveTo(-5*U,-5*U); g.lineTo(5*U,5*U); g.moveTo(5*U,-5*U); g.lineTo(-5*U,5*U); neon('#ffffff', 2); }
+  if (f.type === 'boss') {
+    g.beginPath(); g.arc(0, 0, f.r * .3, 0, TAU); g.fillStyle = '#fff'; g.fill();
+    g.beginPath(); g.arc(0, 0, f.r * 1.3, -Math.PI/2, -Math.PI/2 + TAU * f.hp / f.max); neon('#ffc94d', 3);
+  }
+  g.restore();
+}
+function drawTrail(points, life) {
+  g.lineCap = 'round';
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i-1], b = points[i], q = clamp(1 - (time - b.t) / life, 0, 1);
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y);
+    g.strokeStyle = '#5ff5e1';
+    g.globalAlpha = q * .2; g.lineWidth = 13 * U * q + 1; g.stroke();
+    g.globalAlpha = .2 + q * .8; g.lineWidth = 3.5 * U * q + 1; g.stroke();
+  }
+  g.globalAlpha = 1;
+}
+function drawShip(x, y) {
+  g.beginPath(); g.arc(x, y, 18*U, 0, TAU); g.fillStyle = '#5ff5e130'; g.fill();
+  g.beginPath(); g.arc(x, y, 8*U, 0, TAU); g.fillStyle = '#fff'; g.fill();
+}
+function draw() {
+  g.globalAlpha = 1; g.fillStyle = '#080616'; g.fillRect(0, 0, W, H);
+  g.save();
+  if (shake && !calm) g.translate(rand(-shake, shake) * .5, rand(-shake, shake) * .5);
+  g.fillStyle = '#b9b0ff';
+  for (const s of stars) {
+    g.globalAlpha = .25 + .25 * Math.sin(time * 1.5 + s.p);
+    g.fillRect(s.x, s.y, s.r, s.r);
+  }
+  g.globalAlpha = 1;
+
+  if (state === 'menu') {
+    const r = Math.min(W, H) * .4, pts = [];
+    for (let i = 60; i >= 0; i--) {
+      const a = (time - i * .025) * 2.4;
+      pts.push({x:W/2 + Math.cos(a)*r, y:H/2 + Math.sin(a)*r, t:time - i * .025});
+    }
+    drawTrail(pts, 1.5); drawShip(pts[60].x, pts[60].y); g.restore(); return;
+  }
+
+  for (const f of flashes) {
+    g.globalAlpha = f.l / .35 * .5; g.fillStyle = f.color; g.beginPath();
+    for (const p of f.poly) g.lineTo(p.x, p.y);
+    g.closePath(); g.fill();
+  }
+  g.globalAlpha = 1;
+  for (const it of items) {
+    g.globalAlpha = it.l < 2 ? .4 + .6 * Math.abs(Math.sin(time * 8)) : 1;
+    const color = {heart:'#ff5c8a', ice:'#9ee8ff', star:'#ffc94d'}[it.type];
+    g.beginPath(); g.arc(it.x, it.y, (17 + Math.sin(time*5)*2)*U, 0, TAU); neon(color, 2);
+    g.fillStyle = color; g.font = `bold ${20*U}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText({heart:'♥', ice:'❄\uFE0E', star:'★'}[it.type], it.x, it.y);
+  }
+  g.globalAlpha = 1;
+  drawTrail(trail, perk.tail);
+  for (const f of foes) drawFoe(f);
+  if (state !== 'over' && (ship.inv <= 0 || Math.sin(time * 28) > -.3)) drawShip(ship.x, ship.y);
+  for (const p of parts) {
+    g.globalAlpha = p.l / p.m; g.fillStyle = p.color; g.beginPath(); g.arc(p.x, p.y, p.r, 0, TAU); g.fill();
+  }
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const t of texts) {
+    g.globalAlpha = Math.min(1, t.l * 2); g.fillStyle = t.color; g.font = `800 ${t.size}px system-ui`;
+    g.fillText(t.text, t.x, t.y);
+  }
+  g.restore();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  if (bannerT > 0 && state === 'play') {
+    g.globalAlpha = Math.min(1, bannerT); g.fillStyle = '#fff';
+    g.font = `850 ${clamp(W * .055, 20, 40)}px system-ui`; g.fillText(banner, W/2, H * .27);
+  }
+  if (combo > 1) {
+    g.globalAlpha = 1; g.fillStyle = '#ffc94d'; g.font = '850 24px system-ui';
+    g.fillText('×' + Math.min(combo, 10) + ' COMBO', W/2, H - 42);
+    const w = 120 * clamp(comboT / perk.comboTime, 0, 1); g.fillRect(W/2 - w/2, H - 24, w, 4);
+  }
+  g.globalAlpha = 1;
+}
+function frame(ms) {
+  const dt = Math.min(.034, (ms - last) / 1000 || 0); last = ms;
+  if (state !== 'pause' && state !== 'perk') time += dt;
+  if (state === 'play') update(dt); else if (state === 'over') effects(dt);
+  draw();
+  if (state !== 'menu') {
+    $('score').textContent = score.toLocaleString();
+    $('info').textContent = 'Wave ' + wave;
+    $('lives').textContent = '♥'.repeat(Math.max(0, lives));
+  }
+  requestAnimationFrame(frame);
+}
+
+resize(); reset(); show('menu');
+$('best').textContent = best ? 'Best: ' + best.toLocaleString() : '';
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
